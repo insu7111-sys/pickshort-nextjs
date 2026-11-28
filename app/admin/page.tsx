@@ -70,6 +70,10 @@ const [indexNowResult, setIndexNowResult] = useState<{
   pending?: boolean;
   retry_at?: string | null;
   next_attempt_at?: string | null;
+  submitted_count?: number;
+  deleted_count?: number;
+  queue_count?: number | null;
+  urls?: string[];
   message: string;
 } | null>(null);
 
@@ -79,6 +83,7 @@ const [indexNowStatus, setIndexNowStatus] = useState<{
   success: boolean;
   found: boolean;
   pending: boolean;
+queue_count?: number;
   site_url: string;
   is_locked: boolean;
   is_rate_limited: boolean;
@@ -219,15 +224,19 @@ const notifyIndexNow = async (isRetry = false) => {
     const result = await response.json();
 
     setIndexNowResult({
-      success: response.ok && result.success === true,
-      skipped: result.skipped,
-      reason: result.reason,
-      status: result.status,
-      pending: result.pending,
-      retry_at: result.retry_at ?? null,
-      next_attempt_at: result.next_attempt_at ?? null,
-      message: result.message ?? "제출 결과를 확인해주세요.",
-    });
+  success: response.ok && result.success === true,
+  skipped: result.skipped,
+  reason: result.reason,
+  status: result.status,
+  pending: result.pending,
+  retry_at: result.retry_at ?? null,
+  next_attempt_at: result.next_attempt_at ?? null,
+  submitted_count: result.submitted_count,
+  deleted_count: result.deleted_count,
+  queue_count: result.queue_count ?? null,
+  urls: result.urls,
+  message: result.message ?? "제출 결과를 확인해주세요.",
+});
 
     console.log("IndexNow 제출 결과:", result);
   } catch (error) {
@@ -986,6 +995,100 @@ return (
         : "확인되지 않음"}
     </strong>
   </p>
+
+<div
+  style={{
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))",
+    gap: 10,
+    margin: "16px 0",
+  }}
+>
+  <div
+    style={{
+      background: "#ffffff",
+      border: "1px solid #e2e8f0",
+      borderRadius: 10,
+      padding: 14,
+      textAlign: "center",
+    }}
+  >
+    <div style={{ fontSize: 13, color: "#64748b" }}>
+      현재 대기 URL
+    </div>
+
+    <div
+      style={{
+        fontSize: 28,
+        fontWeight: "bold",
+        color:
+          indexNowStatusError || indexNowStatusLoading
+            ? "#64748b"
+            : (indexNowStatus?.queue_count ?? 0) > 0
+            ? "#d97706"
+            : "#16a34a",
+      }}
+    >
+      {!indexNowStatusError &&
+      !indexNowStatusLoading &&
+      typeof indexNowStatus?.queue_count === "number"
+        ? `${indexNowStatus.queue_count}개`
+        : "-"}
+    </div>
+  </div>
+
+  <div
+    style={{
+      background: "#ffffff",
+      border: "1px solid #e2e8f0",
+      borderRadius: 10,
+      padding: 14,
+      textAlign: "center",
+    }}
+  >
+    <div style={{ fontSize: 13, color: "#64748b" }}>
+      최근 제출 시도 URL
+    </div>
+
+    <div
+      style={{
+        fontSize: 28,
+        fontWeight: "bold",
+        color: "#2563eb",
+      }}
+    >
+      {typeof indexNowResult?.submitted_count === "number"
+        ? `${indexNowResult.submitted_count}개`
+        : "-"}
+    </div>
+  </div>
+
+  <div
+    style={{
+      background: "#ffffff",
+      border: "1px solid #e2e8f0",
+      borderRadius: 10,
+      padding: 14,
+      textAlign: "center",
+    }}
+  >
+    <div style={{ fontSize: 13, color: "#64748b" }}>
+      대기열 제거 URL
+    </div>
+
+    <div
+      style={{
+        fontSize: 28,
+        fontWeight: "bold",
+        color: "#16a34a",
+      }}
+    >
+      {typeof indexNowResult?.deleted_count === "number"
+        ? `${indexNowResult.deleted_count}개`
+        : "-"}
+    </div>
+  </div>
+</div>
 
   <p>
     제출 잠금 상태:{" "}

@@ -1,3 +1,4 @@
+
 import { NextResponse, type NextRequest } from "next/server";
 import { createClient } from "@/utils/supabase/server";
 
@@ -10,18 +11,20 @@ const INDEXNOW_KEY =
 const INDEXNOW_ENDPOINT =
   "https://api.indexnow.org/indexnow";
 
+const MAX_URLS = 10000;
+
 export const runtime = "nodejs";
+
+const headers = {
+  "Cache-Control": "private, no-store",
+};
 
 // IndexNow 저장 상태 조회 API
 export async function GET() {
   try {
-    const headers = {
-      "Cache-Control": "private, no-store",
-    };
-
-    // 1. Supabase 서버 인증
     const supabase = await createClient();
 
+    // 1. 로그인 확인
     const { data: userData, error: userError } =
       await supabase.auth.getUser();
 
@@ -49,7 +52,7 @@ export async function GET() {
       );
     }
 
-    // 3. Supabase에 저장된 IndexNow 상태 조회
+    // 3. 저장된 IndexNow 상태 조회
     const { data: statusData, error: statusError } =
       await supabase.rpc("indexnow_get_status");
 
@@ -72,38 +75,28 @@ export async function GET() {
       );
     }
 
-    // 4. 저장된 상태 반환
     return NextResponse.json(
       {
         success: true,
         ...statusData,
         server_time: new Date().toISOString(),
       },
-      {
-        status: 200,
-        headers,
-      }
+      { status: 200, headers }
     );
   } catch (error) {
-    console.error(
-      "IndexNow 상태 조회 API 오류:",
-      error
-    );
+    console.error("IndexNow 상태 조회 API 오류:", error);
 
     return NextResponse.json(
       {
         success: false,
         message: "상태 조회 중 오류가 발생했습니다.",
       },
-      {
-        status: 500,
-        headers: {
-          "Cache-Control": "private, no-store",
-        },
-      }
+      { status: 500, headers }
     );
   }
 }
+
+// IndexNow 변경 URL 일괄 제출 API
 export async function POST(request: NextRequest) {
   try {
     // 1. 동일 출처 요청 확인
@@ -115,11 +108,11 @@ export async function POST(request: NextRequest) {
           success: false,
           message: "허용되지 않은 요청입니다.",
         },
-        { status: 403 }
+        { status: 403, headers }
       );
     }
 
-    // 2. Supabase 서버 인증
+    // 2. 로그인 확인
     const supabase = await createClient();
 
     const { data: userData, error: userError } =
@@ -131,7 +124,7 @@ export async function POST(request: NextRequest) {
           success: false,
           message: "로그인이 필요합니다.",
         },
-        { status: 401 }
+        { status: 401, headers }
       );
     }
 
@@ -145,7 +138,7 @@ export async function POST(request: NextRequest) {
           success: false,
           message: "관리자 권한이 필요합니다.",
         },
-        { status: 403 }
+        { status: 403, headers }
       );
     }
 
@@ -161,34 +154,13 @@ export async function POST(request: NextRequest) {
           message:
             "실제 운영 환경에서만 IndexNow 제출이 가능합니다.",
         },
-        { status: 403 }
+        { status: 403, headers }
       );
     }
 
-    // 5. 변경 사항 기록
-    // retry=1 요청은 기존 변경 사항만 재시도
-    const isRetry =
-      request.nextUrl.searchParams.get("retry") === "1";
-
-    if (!isRetry) {
-      const { error: markError } =
-        await supabase.rpc("indexnow_mark_changed");
-
-      if (markError) {
-        console.error(
-          "IndexNow 변경 기록 실패:",
-          markError
-        );
-
-        return NextResponse.json(
-          {
-            success: false,
-            message: "변경 사항 기록에 실패했습니다.",
-          },
-          { status: 500 }
-        );
-      }
-    }
+    // 5. 상품 변경 기록은 Supabase 트리거에서 처리
+    // 중복 버전 증가를 방지하기 위해
+    // indexnow_mark_changed를 호출하지 않음
 
     // 6. 제출 가능 여부 확인 및 잠금
     const { data: claimData, error: claimError } =
@@ -205,11 +177,11 @@ export async function POST(request: NextRequest) {
           success: false,
           message: "제출 상태 확인에 실패했습니다.",
         },
-        { status: 500 }
+        { status: 500, headers }
       );
     }
 
-    // 7. 제출할 필요가 없거나 제한된 경우
+    // 7. 제출할 변경 사항이 없거나 제한된 경우
     if (claimData.claimed !== true) {
       let message = "IndexNow 제출이 보류되었습니다.";
 
@@ -223,17 +195,21 @@ export async function POST(request: NextRequest) {
           break;
 
         case "rate_limited":
-          message = "제출 제한 시간이 지나면 재시도할 수 있습니다.";
+          message =
+            "제출 제한 시간이 지나면 재시도할 수 있습니다.";
           break;
       }
 
-      return NextResponse.json({
-        success: claimData.reason === "no_pending",
-        skipped: true,
-        reason: claimData.reason,
-        retry_at: claimData.retry_at ?? null,
-        message,
-      });
+      return NextResponse.json(
+        {
+          success: claimData.reason === "no_pending",
+          skipped: true,
+          reason: claimData.reason,
+          retry_at: claimData.retry_at ?? null,
+          message,
+        },
+        { headers }
+      );
     }
 
     // 8. 잠금 정보 확인
@@ -252,29 +228,70 @@ export async function POST(request: NextRequest) {
           success: false,
           message: "제출 잠금 정보가 올바르지 않습니다.",
         },
-        { status: 500 }
+        { status: 500, headers }
       );
     }
 
-    // 9. IndexNow 제출 주소 생성
-    const indexNowUrl = new URL(INDEXNOW_ENDPOINT);
+    // 9. 제출할 URL 목록 확인
+    const rawUrls: unknown = claimData.urls;
+    const siteOrigin = new URL(SITE_URL).origin;
 
-    indexNowUrl.searchParams.set("url", SITE_URL);
-    indexNowUrl.searchParams.set("key", INDEXNOW_KEY);
-    indexNowUrl.searchParams.set(
-      "keyLocation",
-      `${SITE_URL}${INDEXNOW_KEY}.txt`
-    );
-
+    let urls: string[] = [];
     let submitStatus = 0;
     let submitError: string | null = null;
 
-    // 10. 실제 IndexNow 서버 제출
     try {
+      if (
+        !Array.isArray(rawUrls) ||
+        rawUrls.length === 0
+      ) {
+        throw new Error(
+          "제출할 URL 목록이 올바르지 않습니다."
+        );
+      }
+
+      const validatedUrls = rawUrls.map(
+        (value: unknown): string => {
+          if (typeof value !== "string") {
+            throw new Error("잘못된 URL 자료형");
+          }
+
+          const parsed = new URL(value);
+
+          if (
+            parsed.protocol !== "https:" ||
+            parsed.origin !== siteOrigin ||
+            parsed.username ||
+            parsed.password ||
+            parsed.hash
+          ) {
+            throw new Error("허용되지 않은 제출 URL");
+          }
+
+          return value;
+        }
+      );
+
+      // 중복 URL 제거 및 최대 제출 개수 제한
+      urls = Array.from(
+        new Set(validatedUrls)
+      ).slice(0, MAX_URLS);
+
+      // 10. 실제 IndexNow 서버 일괄 제출
       const response = await fetch(
-        indexNowUrl.toString(),
+        INDEXNOW_ENDPOINT,
         {
-          method: "GET",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+          },
+          body: JSON.stringify({
+            host: new URL(SITE_URL).hostname,
+            key: INDEXNOW_KEY,
+            keyLocation:
+              `${SITE_URL}${INDEXNOW_KEY}.txt`,
+            urlList: urls,
+          }),
           cache: "no-store",
           signal: AbortSignal.timeout(10000),
         }
@@ -290,20 +307,21 @@ export async function POST(request: NextRequest) {
           `HTTP ${response.status}: ${response.statusText}`;
       }
     } catch (error) {
-      // 네트워크 오류는 상태 코드 0으로 기록
       submitStatus = 0;
+
       submitError =
         error instanceof Error
           ? error.message
-          : "IndexNow 네트워크 오류";
+          : "IndexNow 제출 중 오류가 발생했습니다.";
     }
 
-    // 11. 제출 결과 저장 및 잠금 해제
+    // 11. 일괄 제출 결과 저장 및 잠금 해제
     const { data: finishData, error: finishError } =
-      await supabase.rpc("indexnow_finish", {
+      await supabase.rpc("indexnow_finish_batch", {
         p_lock_token: lockToken,
         p_change_version: changeVersion,
         p_status: submitStatus,
+        p_urls: urls,
         p_error: submitError,
       });
 
@@ -313,7 +331,7 @@ export async function POST(request: NextRequest) {
       finishData.finished !== true
     ) {
       console.error(
-        "IndexNow 결과 저장 실패:",
+        "IndexNow 일괄 제출 결과 저장 실패:",
         finishError ?? finishData
       );
 
@@ -324,24 +342,31 @@ export async function POST(request: NextRequest) {
           message:
             "IndexNow 제출 결과를 저장하지 못했습니다.",
         },
-        { status: 500 }
+        { status: 500, headers }
       );
     }
 
     // 12. 제출 성공
     if (finishData.success === true) {
-      return NextResponse.json({
-        success: true,
-        status: submitStatus,
-        pending: finishData.pending,
-        change_version: finishData.change_version,
-        next_attempt_at: finishData.next_attempt_at,
-        message:
-          submitStatus === 202
-            ? "IndexNow 요청 접수 완료 (키 검증 대기)"
-            : "IndexNow 제출 완료",
-        url: SITE_URL,
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          status: submitStatus,
+          pending: finishData.pending,
+          change_version: finishData.change_version,
+          next_attempt_at: finishData.next_attempt_at,
+          submitted_count: urls.length,
+          deleted_count: finishData.deleted_count ?? 0,
+          queue_count: finishData.queue_count ?? null,
+          url: SITE_URL,
+          urls,
+          message:
+            submitStatus === 202
+              ? `IndexNow URL ${urls.length}개 접수 완료 (키 검증 대기)`
+              : `IndexNow URL ${urls.length}개 제출 완료`,
+        },
+        { headers }
+      );
     }
 
     // 13. 제출 실패 및 재시도 가능 시간 반환
@@ -350,7 +375,11 @@ export async function POST(request: NextRequest) {
         success: false,
         status: submitStatus,
         pending: finishData.pending,
+        change_version: finishData.change_version,
         next_attempt_at: finishData.next_attempt_at,
+        submitted_count: urls.length,
+        deleted_count: finishData.deleted_count ?? 0,
+        queue_count: finishData.queue_count ?? null,
         message:
           submitStatus === 429
             ? "요청 횟수 초과. 30분 후 재시도할 수 있습니다."
@@ -358,10 +387,10 @@ export async function POST(request: NextRequest) {
       },
       {
         status: submitStatus === 429 ? 429 : 502,
+        headers,
       }
     );
   } catch (error) {
-    // 14. 기타 예외 처리
     console.error("IndexNow API 오류:", error);
 
     return NextResponse.json(
@@ -369,7 +398,7 @@ export async function POST(request: NextRequest) {
         success: false,
         message: "IndexNow 요청 처리 중 오류가 발생했습니다.",
       },
-      { status: 500 }
+      { status: 500, headers }
     );
   }
 }
