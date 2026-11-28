@@ -886,6 +886,27 @@ const categoryMatch =
                       )}
                     </div>
 
+                                       <a
+                      href={`/product/${encodeURIComponent(p.id)}`}
+                      style={{
+                        display: "block",
+                        width: "100%",
+                        boxSizing: "border-box",
+                        marginTop: "12px",
+                        padding: "12px",
+                        border: "1px solid #ffcf33",
+                        borderRadius: "10px",
+                        color: "#ffcf33",
+                        background: "transparent",
+                        textAlign: "center",
+                        fontSize: "14px",
+                        fontWeight: 700,
+                        textDecoration: "none",
+                      }}
+                    >
+                      상품 상세보기 →
+                    </a>
+
                     <p className="finePrint">
                       상품 옵션·가격·배송 정보는 쿠팡
                       상품 페이지에서 확인하세요.
