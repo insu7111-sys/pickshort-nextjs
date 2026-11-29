@@ -33,7 +33,9 @@ const [editAffiliateUrl, setEditAffiliateUrl] = useState("");
 
 const [editVideoFile, setEditVideoFile] = useState<File | null>(null);
 const [editImageFile, setEditImageFile] = useState<File | null>(null);
-
+// 상품 수정 중복 실행 방지
+const [isUpdatingProduct, setIsUpdatingProduct] = useState(false);
+const updateProductLock = useRef(false);
 
 const loadProducts = async () => {
   const { data, error } = await supabase
@@ -414,6 +416,15 @@ alert("상품이 성공적으로 등록되었습니다!");
 
 
 const handleUpdateProduct = async () => {
+  // 중복 저장 요청 차단
+  if (updateProductLock.current) {
+    return;
+  }
+
+  updateProductLock.current = true;
+  setIsUpdatingProduct(true);
+
+  try {
   if (!editingProductId) {
     alert("수정할 상품을 선택해주세요.");
     return;
@@ -576,13 +587,25 @@ if (
 
   await loadProducts();
 
-  setEditingProductId(null);
-  setEditVideoFile(null);
-  setEditImageFile(null);
+      setEditingProductId(null);
+    setEditVideoFile(null);
+    setEditImageFile(null);
 
-  alert("상품 정보와 선택한 파일이 저장되었습니다!");
+    alert("상품 정보와 선택한 파일이 저장되었습니다!");
+
+  } catch (error) {
+    console.error("상품 수정 처리 오류:", error);
+
+    alert(
+      "상품 수정 처리 중 오류가 발생했습니다. 상품 목록에서 저장 여부를 확인해주세요."
+    );
+
+  } finally {
+    // 성공 또는 실패 시 저장 잠금 해제
+    updateProductLock.current = false;
+    setIsUpdatingProduct(false);
+  }
 };
-
 
 
 
@@ -1557,28 +1580,34 @@ setEditImageFile(null);
 <button
   type="button"
   onClick={handleUpdateProduct}
+  disabled={isUpdatingProduct}
   style={{
     padding: 12,
-    background: "#ffcf33",
+    background: isUpdatingProduct ? "#9ca3af" : "#ffcf33",
     border: "none",
     borderRadius: 8,
     fontWeight: "bold",
-    cursor: "pointer",
+    cursor: isUpdatingProduct ? "not-allowed" : "pointer",
+    opacity: isUpdatingProduct ? 0.7 : 1,
   }}
 >
-  💾 수정 내용 저장
+  {isUpdatingProduct
+    ? "⏳ 저장 중입니다..."
+    : "💾 수정 내용 저장"}
 </button>
 
 
 <button
   type="button"
   onClick={() => setEditingProductId(null)}
+  disabled={isUpdatingProduct}
   style={{
     padding: 12,
     background: "#eee",
     border: "none",
     borderRadius: 8,
-    cursor: "pointer",
+    cursor: isUpdatingProduct ? "not-allowed" : "pointer",
+    opacity: isUpdatingProduct ? 0.5 : 1,
   }}
 >
   취소
