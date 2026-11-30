@@ -86,7 +86,7 @@ export async function GET() {
 
       const publicationDateXml =
         uploadDate &&
-        /^\d{4}-\d{2}-\d{2}$/.test(uploadDate) &&
+        /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2}))?$/.test(uploadDate) &&
         Number.isFinite(Date.parse(uploadDate))
           ? `<video:publication_date>${escapeXml(uploadDate)}</video:publication_date>`
           : "";
