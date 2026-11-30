@@ -19,6 +19,14 @@ type Product = {
   priceLabel: string;
   videoUrl: string;
   imageUrl?: string;
+
+  // 동영상 SEO 메타데이터
+  videoThumbnailUrl?: string;
+  videoDuration?: number;
+  videoWidth?: number;
+  videoHeight?: number;
+  videoUploadDate?: string;
+
   affiliateUrl: string;
   tags: string[];
 };
@@ -70,6 +78,79 @@ const getProduct = cache(async (
   return localProduct ?? null;
 });
 
+// 동영상 SEO용 절대 URL 생성
+function toAbsoluteUrl(value?: string): string | undefined {
+  if (!value?.trim()) {
+    return undefined;
+  }
+
+  try {
+    const url = new URL(value, SITE_URL);
+
+    if (url.protocol !== "https:" && url.protocol !== "http:") {
+      return undefined;
+    }
+
+    return url.href;
+  } catch {
+    return undefined;
+  }
+}
+
+// 구글 VideoObject 구조화 데이터 생성
+function createVideoObject(product: Product) {
+  const contentUrl = toAbsoluteUrl(product.videoUrl);
+  const thumbnailUrl = toAbsoluteUrl(product.videoThumbnailUrl);
+  const uploadDate = product.videoUploadDate;
+  const duration = product.videoDuration;
+
+  if (
+    !contentUrl ||
+    !thumbnailUrl ||
+    !uploadDate ||
+    !product.title.trim() ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(uploadDate) ||
+    !Number.isFinite(Date.parse(uploadDate))
+  ) {
+    return null;
+  }
+
+  const pageUrl =
+    `${SITE_URL}/product/${encodeURIComponent(product.id)}`;
+
+  return {
+    "@context": "https://schema.org",
+    "@type": "VideoObject",
+    "@id": `${pageUrl}#video`,
+    name: product.title,
+    description:
+      product.description ||
+      `${product.title} 상품 소개 영상입니다.`,
+    thumbnailUrl: [thumbnailUrl],
+    uploadDate,
+    contentUrl,
+    url: pageUrl,
+
+    ...(typeof duration === "number" &&
+    Number.isFinite(duration) &&
+    duration > 0
+      ? {
+          duration: `PT${Math.max(1, Math.round(duration))}S`,
+        }
+      : {}),
+
+    ...(product.videoWidth
+      ? { width: product.videoWidth }
+      : {}),
+
+    ...(product.videoHeight
+      ? { height: product.videoHeight }
+      : {}),
+
+    inLanguage: "ko-KR",
+  };
+}
+
 // 상품별 검색엔진 SEO 자동 생성
 export async function generateMetadata({
   params,
@@ -88,6 +169,10 @@ export async function generateMetadata({
   }
 
   const title = `${product.title} | 픽숏 PickShort`;
+
+  const shareImage = toAbsoluteUrl(
+    product.videoThumbnailUrl || product.imageUrl
+  );
 
   const description =
     product.description ||
@@ -127,15 +212,18 @@ export async function generateMetadata({
       siteName: "픽숏 PickShort",
       locale: "ko_KR",
       type: "website",
-      ...(product.imageUrl
-        ? { images: [product.imageUrl] }
+      ...(shareImage
+        ? { images: [shareImage] }
         : {}),
     },
 
     twitter: {
-      card: "summary",
+      card: shareImage ? "summary_large_image" : "summary",
       title,
       description,
+      ...(shareImage
+        ? { images: [shareImage] }
+        : {}),
     },
   };
 }
@@ -151,6 +239,8 @@ export default async function ProductPage({
     notFound();
   }
 
+  const videoObject = createVideoObject(product);
+
   const hasAffiliate =
     Boolean(product.affiliateUrl) &&
     /^https?:\/\//i.test(product.affiliateUrl);
@@ -163,6 +253,19 @@ export default async function ProductPage({
         color: "#ffffff",
       }}
     >
+      {/* 구글 동영상 SEO 구조화 데이터 */}
+      {videoObject && (
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(videoObject).replace(
+              /</g,
+              "\\u003c"
+            ),
+          }}
+        />
+      )}
+
       {/* 상단 로고 */}
       <header
         style={{
@@ -233,17 +336,7 @@ export default async function ProductPage({
           {product.title}
         </h1>
 
-        <p
-          style={{
-            color: "#b9c0ca",
-            lineHeight: 1.7,
-            marginBottom: "24px",
-          }}
-        >
-          {product.description}
-        </p>
-
-        {/* 상품 소개 영상 */}
+{/* 상품 소개 영상 */}
         <div
           style={{
             width: "100%",
@@ -258,7 +351,7 @@ export default async function ProductPage({
           {product.videoUrl ? (
             <video
               src={product.videoUrl}
-              poster={product.imageUrl}
+              poster={product.videoThumbnailUrl || product.imageUrl || undefined}
               controls
               playsInline
               preload="metadata"
@@ -285,6 +378,16 @@ export default async function ProductPage({
             </p>
           )}
         </div>
+
+                <p
+          style={{
+            color: "#b9c0ca",
+            lineHeight: 1.7,
+            marginTop: "20px",
+          }}
+        >
+          {product.description}
+        </p>
 
         {/* 상품 구매 정보 */}
         <div
