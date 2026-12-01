@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 
 import { createClient } from "@/utils/supabase/client";
+import { extractVideoMetadata, generateVideoThumbnail } from "@/utils/videoMetadata";
 
 export default function AdminPage() {
   const [category, setCategory] = useState("건강");
@@ -25,6 +26,7 @@ const [authLoading, setAuthLoading] = useState(true);
 const [isAdmin, setIsAdmin] = useState(false);
 
 const [editingProductId, setEditingProductId] = useState<string | null>(null);
+const [editingProductVersion, setEditingProductVersion] = useState<number | null>(null);
 
 const [editTitle, setEditTitle] = useState("");
 const [editCategory, setEditCategory] = useState("건강");
@@ -36,6 +38,37 @@ const [editImageFile, setEditImageFile] = useState<File | null>(null);
 // 상품 수정 중복 실행 방지
 const [isUpdatingProduct, setIsUpdatingProduct] = useState(false);
 const updateProductLock = useRef(false);
+const [isAddingProduct, setIsAddingProduct] = useState(false);
+const addProductLock = useRef(false);
+
+const productOperationLock = useRef(false);
+
+const [isProductOperationBusy, setIsProductOperationBusy] = useState(false);
+
+const withProductOperationLock = <Args extends unknown[]>(
+  operation: (...args: Args) => Promise<void>
+) => {
+  return async (...args: Args): Promise<void> => {
+    if (productOperationLock.current) {
+      alert("다른 상품 관리 작업이 진행 중입니다. 잠시 후 다시 시도해주세요.");
+      return;
+    }
+
+    productOperationLock.current = true;
+    setIsProductOperationBusy(true);
+
+    try {
+      await operation(...args);
+    } catch (error) {
+      console.error("상품 관리 작업 오류:", error);
+      alert("상품 관리 작업 중 오류가 발생했습니다. 상품 목록에서 처리 결과를 확인해주세요.");
+    } finally {
+      productOperationLock.current = false;
+      setIsProductOperationBusy(false);
+    }
+  };
+};
+
 
 const loadProducts = async () => {
   const { data, error } = await supabase
@@ -299,7 +332,26 @@ const handleLogout = async () => {
   window.location.href = "/login";
 };
 
-const handleAddProduct = async () => {
+const handleAddProductInternal = async () => {
+  // 신규 상품 중복 등록 방지
+  if (addProductLock.current) {
+    return;
+  }
+
+  addProductLock.current = true;
+  setIsAddingProduct(true);
+
+  // 이번 상품 등록에서 업로드한 파일 추적
+  const uploadedFiles: {
+    bucket: "product-videos" | "product-images";
+    path: string;
+  }[] = [];
+
+  // 데이터베이스 저장 요청 및 성공 여부
+  let insertAttempted = false;
+  let productSaved = false;
+
+  try {
   if (!title.trim()) {
     alert("상품명을 입력해주세요.");
     
@@ -313,13 +365,61 @@ const handleAddProduct = async () => {
   }
 
  
+// IMAGE_PREFLIGHT_VALIDATION_ADD
+if (imageFile) {
+  if (imageFile.size === 0) {
+    alert("빈 이미지 파일은 업로드할 수 없습니다.");
+    return;
+  }
+
+  if (imageFile.size > 10 * 1024 * 1024) {
+    alert("이미지 파일은 10MB 이하만 업로드할 수 있습니다.");
+    return;
+  }
+
+  const allowedImageTypes = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+  ];
+
+  if (!allowedImageTypes.includes(imageFile.type)) {
+    alert("JPG, PNG, WEBP 이미지만 업로드할 수 있습니다.");
+    return;
+  }
+
+}
+
 let videoUrl = "";
+let videoThumbnailUrl: string | null = null;
+let videoDuration: number | null = null;
+let videoWidth: number | null = null;
+let videoHeight: number | null = null;
+let videoUploadDate: string | null = null;
 
 if (videoFile) {
-  if (videoFile.type !== "video/mp4") {
+  if (
+    videoFile.type !== "video/mp4" ||
+    !videoFile.name.toLowerCase().endsWith(".mp4")
+  ) {
     alert("MP4 영상만 업로드할 수 있습니다.");
     return;
   }
+
+  if (videoFile.size > 50 * 1024 * 1024) {
+    alert("영상은 50MB 이하로 선택해주세요.");
+    return;
+  }
+
+    // 동영상 SEO 정보 자동 추출
+  const metadata = await extractVideoMetadata(videoFile);
+
+  videoDuration = metadata.duration;
+  videoWidth = metadata.width;
+  videoHeight = metadata.height;
+
+  // JPG 썸네일 자동 생성
+  const thumbnailFile = await generateVideoThumbnail(videoFile);
 
   const filePath = `${crypto.randomUUID()}.mp4`;
 
@@ -339,22 +439,49 @@ if (videoFile) {
     .getPublicUrl(filePath);
 
   videoUrl = data.publicUrl;
+
+  // 업로드 성공한 MP4 파일 경로 기록
+  uploadedFiles.push({
+    bucket: "product-videos",
+    path: filePath,
+  });
+
+  // 자동 생성된 JPG 썸네일 업로드
+  const thumbnailPath = `${crypto.randomUUID()}-thumbnail.jpg`;
+
+  const { error: thumbnailError } = await supabase.storage
+    .from("product-images")
+    .upload(thumbnailPath, thumbnailFile, {
+      contentType: "image/jpeg",
+    });
+
+  if (thumbnailError) {
+    alert("썸네일 업로드 실패: " + thumbnailError.message);
+    return;
+  }
+
+  const { data: thumbnailData } = supabase.storage
+    .from("product-images")
+    .getPublicUrl(thumbnailPath);
+
+  videoThumbnailUrl = thumbnailData.publicUrl;
+
+  // 업로드 성공한 JPG 썸네일 경로 기록
+  uploadedFiles.push({
+    bucket: "product-images",
+    path: thumbnailPath,
+  });
 }
 
 let imageUrl = "";
 
 if (imageFile) {
-  if (!imageFile.type.startsWith("image/")) {
-    alert("이미지 파일만 업로드할 수 있습니다.");
-    return;
-  }
-
-  const fileExtension = imageFile.name.split(".").pop()?.toLowerCase();
-
-  if (!fileExtension) {
-    alert("이미지 파일 확장자를 확인해주세요.");
-    return;
-  }
+  const fileExtension =
+    imageFile.type === "image/png"
+      ? "png"
+      : imageFile.type === "image/webp"
+        ? "webp"
+        : "jpg";
 
   const filePath = `${crypto.randomUUID()}.${fileExtension}`;
 
@@ -374,7 +501,15 @@ if (imageFile) {
     .getPublicUrl(filePath);
 
   imageUrl = data.publicUrl;
+
+  // 업로드 성공한 상품 이미지 경로 기록
+  uploadedFiles.push({
+    bucket: "product-images",
+    path: filePath,
+  });
 }
+
+insertAttempted = true;
 
 const { error } = await supabase.from("products").insert({
   id: crypto.randomUUID(),
@@ -384,6 +519,11 @@ const { error } = await supabase.from("products").insert({
   affiliate_url: affiliateUrl.trim(),
 
 video_url: videoUrl,
+    video_thumbnail_url: videoThumbnailUrl,
+    video_duration: videoDuration,
+    video_width: videoWidth,
+    video_height: videoHeight,
+    video_upload_date: videoUploadDate,
 
 image_url: imageUrl,
 
@@ -396,6 +536,8 @@ if (error) {
   alert("상품 등록 실패: " + error.message);
   return;
 }
+
+productSaved = true;
 
 // 실제 운영 사이트에서만 IndexNow 자동 제출
 if (
@@ -411,11 +553,52 @@ await loadProducts();
 
 alert("상품이 성공적으로 등록되었습니다!");
 
-;
+  } catch (error) {
+    console.error("상품 등록 처리 오류:", error);
+    alert("상품 등록 처리 중 오류가 발생했습니다. 상품 목록에서 등록 여부를 확인해주세요.");
+  } finally {
+    try {
+      // DB 저장 요청 전에 실패한 경우에만 신규 파일 정리
+      if (!insertAttempted && !productSaved && uploadedFiles.length > 0) {
+        const addUploadCleanupErrors: string[] = [];
+
+        for (const file of uploadedFiles) {
+          try {
+            const { error: cleanupError } = await supabase.storage
+              .from(file.bucket)
+              .remove([file.path]);
+
+            if (cleanupError) {
+              addUploadCleanupErrors.push(`${file.bucket}/${file.path}`);
+              console.error("업로드 파일 정리 실패:", cleanupError);
+            }
+          } catch (cleanupError) {
+            addUploadCleanupErrors.push(`${file.bucket}/${file.path}`);
+            console.error("업로드 파일 정리 오류:", cleanupError);
+          }
+        }
+
+        if (addUploadCleanupErrors.length > 0) {
+          console.warn("수동 확인이 필요한 파일:", addUploadCleanupErrors);
+          alert("일부 업로드 파일을 정리하지 못했습니다. 저장소를 확인해주세요.");
+        } else {
+          console.info("실패한 상품 등록의 신규 파일 정리 완료");
+        }
+      }
+
+      // DB 저장 요청 이후 결과가 불확실하면 파일 보존
+      if (insertAttempted && !productSaved && uploadedFiles.length > 0) {
+        console.warn("상품 저장 결과 확인 필요:", uploadedFiles);
+      }
+    } finally {
+      addProductLock.current = false;
+      setIsAddingProduct(false);
+    }
+  }
 };
 
 
-const handleUpdateProduct = async () => {
+const handleUpdateProductInternal = async () => {
   // 중복 저장 요청 차단
   if (updateProductLock.current) {
     return;
@@ -423,6 +606,16 @@ const handleUpdateProduct = async () => {
 
   updateProductLock.current = true;
   setIsUpdatingProduct(true);
+
+  // 이번 상품 수정에서 새로 업로드한 파일 추적
+  const editUploadedFiles: {
+    bucket: "product-videos" | "product-images";
+    path: string;
+  }[] = [];
+
+  // DB 수정 요청 및 저장 성공 여부
+  let updateAttempted = false;
+  let updateSaved = false;
 
   try {
   if (!editingProductId) {
@@ -440,21 +633,49 @@ const handleUpdateProduct = async () => {
     return;
   }
 
-  const currentProduct = productList.find(
-    (product) => product.id === editingProductId
-  );
+  // 수정 직전 최신 상품 정보를 DB에서 직접 조회
+  const {
+    data: currentProduct,
+    error: currentProductError,
+  } = await supabase
+    .from("products")
+    .select(
+      "id, title, category, description, affiliate_url, video_url, video_thumbnail_url, image_url, is_published, row_version"
+    )
+    .eq("id", editingProductId)
+    .single();
 
-  if (!currentProduct) {
-    alert("상품 정보를 찾을 수 없습니다.");
+  if (currentProductError || !currentProduct) {
+    console.error(
+      "최신 상품 정보 조회 실패:",
+      currentProductError
+    );
+
+    alert("최신 상품 정보를 불러오지 못했습니다.");
     return;
   }
 
-  const updates: {
+  if (
+  editingProductVersion === null ||
+  !Number.isSafeInteger(editingProductVersion) ||
+  currentProduct.row_version !== editingProductVersion
+) {
+  alert("다른 작업에서 상품 정보가 변경되었습니다. 수정을 취소하고 다시 열어주세요.");
+  await loadProducts();
+  return;
+}
+
+const updates: {
     title: string;
     category: string;
     description: string;
     affiliate_url: string;
     video_url?: string;
+    video_thumbnail_url?: string;
+    video_duration?: number;
+    video_width?: number;
+    video_height?: number;
+    video_upload_date?: string | null;
     image_url?: string;
   } = {
     title: editTitle.trim(),
@@ -462,6 +683,31 @@ const handleUpdateProduct = async () => {
     description: editDescription.trim(),
     affiliate_url: editAffiliateUrl.trim(),
   };
+
+  // IMAGE_PREFLIGHT_VALIDATION_EDIT
+  if (editImageFile) {
+    if (editImageFile.size === 0) {
+      alert("빈 이미지 파일은 업로드할 수 없습니다.");
+      return;
+    }
+
+    if (editImageFile.size > 10 * 1024 * 1024) {
+      alert("이미지 파일은 10MB 이하만 업로드할 수 있습니다.");
+      return;
+    }
+
+    const allowedImageTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedImageTypes.includes(editImageFile.type)) {
+      alert("JPG, PNG, WEBP 이미지만 업로드할 수 있습니다.");
+      return;
+    }
+
+  }
 
   // 새 영상이 선택된 경우에만 업로드
   
@@ -478,6 +724,16 @@ const handleUpdateProduct = async () => {
       alert("영상은 50MB 이하로 선택해주세요.");
       return;
     }
+
+    // 새 동영상 SEO 정보 자동 추출
+    const editVideoMetadata = await extractVideoMetadata(editVideoFile);
+
+    updates.video_duration = editVideoMetadata.duration;
+    updates.video_width = editVideoMetadata.width;
+    updates.video_height = editVideoMetadata.height;
+
+    // 새 동영상의 JPG 썸네일 자동 생성
+    const editThumbnailFile = await generateVideoThumbnail(editVideoFile);
 
     const videoPath = `${crypto.randomUUID()}.mp4`;
 
@@ -497,21 +753,45 @@ const handleUpdateProduct = async () => {
       .getPublicUrl(videoPath);
 
     updates.video_url = videoData.publicUrl;
+
+    // 새로 업로드한 MP4 파일 경로 기록
+    editUploadedFiles.push({
+      bucket: "product-videos",
+      path: videoPath,
+    });
+
+    // 자동 생성된 JPG 썸네일 업로드
+    const editThumbnailPath = `${crypto.randomUUID()}-thumbnail.jpg`;
+
+    const { error: editThumbnailError } = await supabase.storage
+      .from("product-images")
+      .upload(editThumbnailPath, editThumbnailFile, {
+        contentType: "image/jpeg",
+      });
+
+    if (editThumbnailError) {
+      alert("썸네일 업로드 실패: " + editThumbnailError.message);
+      return;
+    }
+
+    const { data: editThumbnailData } = supabase.storage
+      .from("product-images")
+      .getPublicUrl(editThumbnailPath);
+
+    updates.video_thumbnail_url = editThumbnailData.publicUrl;
+
+    // 새로 업로드한 JPG 썸네일 경로 기록
+    editUploadedFiles.push({
+      bucket: "product-images",
+      path: editThumbnailPath,
+    });
+
+    // 공개 날짜는 Supabase 트리거에서 자동 처리
+    updates.video_upload_date = null;
   }
 
   // 새 이미지가 선택된 경우에만 업로드
   if (editImageFile) {
-    const allowedImageTypes = [
-      "image/jpeg",
-      "image/png",
-      "image/webp",
-    ];
-
-    if (!allowedImageTypes.includes(editImageFile.type)) {
-      alert("JPG, PNG, WEBP 이미지만 업로드할 수 있습니다.");
-      return;
-    }
-
     const extension =
       editImageFile.type === "image/png"
         ? "png"
@@ -537,6 +817,12 @@ const handleUpdateProduct = async () => {
       .getPublicUrl(imagePath);
 
     updates.image_url = imageData.publicUrl;
+
+    // 새로 업로드한 일반 상품 이미지 경로 기록
+    editUploadedFiles.push({
+      bucket: "product-images",
+      path: imagePath,
+    });
   }
 
 // 기존 상품과 수정할 상품 정보 비교
@@ -560,9 +846,11 @@ const shouldNotifyIndexNow =
   hasProductChanges;
 
   // 상품 정보와 새 영상·이미지 주소 저장
+  updateAttempted = true;
   const { data, error } = await supabase
     .from("products")
     .update(updates)
+    .eq("row_version", editingProductVersion)
     .eq("id", editingProductId)
     .select("id");
 
@@ -572,9 +860,13 @@ const shouldNotifyIndexNow =
   }
 
   if (!data || data.length === 0) {
-    alert("상품이 수정되지 않았습니다. 관리자 권한을 확인해주세요.");
+    alert("상품이 변경되었거나 삭제되었거나 수정 권한이 없습니다. 수정을 취소하고 최신 상품 정보를 확인해주세요.");
+    await loadProducts();
     return;
   }
+
+// DB 상품 수정 성공 확인
+  updateSaved = true;
 
 // 공개 상품의 실제 변경 및 운영 사이트 여부 확인
 if (
@@ -588,6 +880,7 @@ if (
   await loadProducts();
 
       setEditingProductId(null);
+    setEditingProductVersion(null);
     setEditVideoFile(null);
     setEditImageFile(null);
 
@@ -601,15 +894,68 @@ if (
     );
 
   } finally {
-    // 성공 또는 실패 시 저장 잠금 해제
-    updateProductLock.current = false;
-    setIsUpdatingProduct(false);
+    // DB 저장 요청 전에 실패한 경우 신규 파일만 정리
+    try {
+      if (!updateAttempted && !updateSaved && editUploadedFiles.length > 0) {
+        const editUploadCleanupErrors: string[] = [];
+
+        for (const file of editUploadedFiles) {
+          try {
+            const { error: cleanupError } = await supabase.storage
+              .from(file.bucket)
+              .remove([file.path]);
+
+            if (cleanupError) {
+              editUploadCleanupErrors.push(`${file.bucket}/${file.path}`);
+              console.error("상품 수정 파일 정리 실패:", cleanupError);
+            }
+          } catch (cleanupError) {
+            editUploadCleanupErrors.push(`${file.bucket}/${file.path}`);
+            console.error("상품 수정 파일 정리 오류:", cleanupError);
+          }
+        }
+
+        if (editUploadCleanupErrors.length > 0) {
+          console.warn("수동 확인이 필요한 파일:", editUploadCleanupErrors);
+          alert("일부 신규 파일을 정리하지 못했습니다. 저장소를 확인해주세요.");
+        } else {
+          console.info("실패한 상품 수정의 신규 파일 정리 완료");
+        }
+      }
+
+      // DB 수정 요청 이후 결과가 불확실하면 신규 파일 보존
+      if (updateAttempted && !updateSaved && editUploadedFiles.length > 0) {
+        console.warn("상품 수정 결과 확인 필요:", editUploadedFiles);
+      }
+    } catch (cleanupError) {
+      console.error("상품 수정 후 파일 정리 처리 오류:", cleanupError);
+    } finally {
+      // 파일 정리 결과와 관계없이 저장 잠금 및 버튼 복구
+      updateProductLock.current = false;
+      setIsUpdatingProduct(false);
+    }
   }
 };
 
 
 
-const handleDeleteProduct = async (productId: string) => {
+const handleDeleteProductInternal = async (
+  productId: string,
+  expectedVersion: number
+) => {
+  if (updateProductLock.current || addProductLock.current) {
+    alert("상품 등록 또는 수정 작업이 끝난 후 삭제해주세요.");
+    return;
+  }
+
+  if (
+    !Number.isSafeInteger(expectedVersion) ||
+    expectedVersion < 1
+  ) {
+    alert("상품 버전 정보가 올바르지 않습니다.");
+    await loadProducts();
+    return;
+  }
   const confirmed = window.confirm(
     "정말 이 상품을 삭제하시겠습니까?\n삭제한 상품은 복구할 수 없습니다."
   );
@@ -618,12 +964,18 @@ const handleDeleteProduct = async (productId: string) => {
 
   const { data: product, error: fetchError } = await supabase
     .from("products")
-    .select("id, video_url, image_url, is_published")
+    .select("id, video_url, video_thumbnail_url, image_url, is_published, row_version")
     .eq("id", productId)
     .single();
 
   if (fetchError || !product) {
     alert("상품 정보를 불러오지 못했습니다.");
+    return;
+  }
+
+  if (product.row_version !== expectedVersion) {
+    alert("상품 정보가 변경되었습니다. 최신 상품 정보를 확인한 후 다시 삭제해주세요.");
+    await loadProducts();
     return;
   }
 
@@ -635,14 +987,44 @@ const handleDeleteProduct = async (productId: string) => {
 
     try {
       const parsedUrl = new URL(url);
+
+      // 현재 Supabase 프로젝트의 저장소 주소인지 확인
+      const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      if (!supabaseUrl) return null;
+
+      const expectedOrigin = new URL(supabaseUrl).origin;
+
+      if (parsedUrl.origin !== expectedOrigin) return null;
+
+      // URL에 사용자 인증 정보가 포함된 경우 제외
+      if (parsedUrl.username || parsedUrl.password) return null;
+
+      // 허용된 상품 저장소만 처리
+      if (bucket !== "product-videos" && bucket !== "product-images") {
+        return null;
+      }
+
       const marker = `/storage/v1/object/public/${bucket}/`;
 
-      const index = parsedUrl.pathname.indexOf(marker);
-      if (index === -1) return null;
+      // 정확한 공개 저장소 경로인지 확인
+      if (!parsedUrl.pathname.startsWith(marker)) return null;
 
-      return decodeURIComponent(
-        parsedUrl.pathname.slice(index + marker.length)
+      const storagePath = decodeURIComponent(
+        parsedUrl.pathname.slice(marker.length)
       );
+
+      // 비정상적인 파일 경로 제외
+      if (!storagePath || storagePath.includes("\\")) return null;
+
+      const segments = storagePath.split("/");
+
+      if (segments.some((segment) =>
+        !segment || segment === "." || segment === ".."
+      )) {
+        return null;
+      }
+
+      return storagePath;
     } catch {
       return null;
     }
@@ -651,6 +1033,11 @@ const handleDeleteProduct = async (productId: string) => {
   const videoPath = getStoragePath(
     product.video_url,
     "product-videos"
+  );
+
+  const thumbnailPath = getStoragePath(
+    product.video_thumbnail_url,
+    "product-images"
   );
 
   const imagePath = getStoragePath(
@@ -662,6 +1049,7 @@ const handleDeleteProduct = async (productId: string) => {
     .from("products")
     .delete()
     .eq("id", productId)
+    .eq("row_version", expectedVersion)
     .select("id");
 
   if (error) {
@@ -670,7 +1058,8 @@ const handleDeleteProduct = async (productId: string) => {
   }
 
   if (!data || data.length === 0) {
-    alert("상품이 삭제되지 않았습니다.");
+    alert("상품이 변경되었거나 이미 삭제되었거나 삭제 권한이 없습니다. 최신 상품 정보를 확인해주세요.");
+    await loadProducts();
     return;
   }
 
@@ -686,34 +1075,64 @@ if (
 
   const cleanupFile = async (
     bucket: string,
-    path: string | null,
-    column: "video_url" | "image_url"
+    path: string | null
   ) => {
     if (!path) return null;
 
-    const { data: remaining, error: checkError } =
-      await supabase
-        .from("products")
-        .select(column)
-        .not(column, "is", null);
+    const referencePageSize = 500;
+    let lastProductId: string | null = null;
 
-    if (checkError) {
-      return `${bucket}: 파일 사용 여부 확인 실패`;
+    try {
+      while (true) {
+        let query = supabase
+          .from("products")
+          .select("id, video_url, image_url, video_thumbnail_url")
+          .order("id", { ascending: true })
+          .limit(referencePageSize);
+
+        if (lastProductId !== null) {
+          query = query.gt("id", lastProductId);
+        }
+
+        const { data: remaining, error: checkError } = await query;
+
+        if (checkError || !remaining) {
+          return `${bucket}: 파일 사용 여부 확인 실패`;
+        }
+
+        if (remaining.length === 0) {
+          break;
+        }
+
+        const fileIsUsed = remaining.some((item) => {
+          const referenceUrls = [
+            item.video_url,
+            item.image_url,
+            item.video_thumbnail_url,
+          ];
+
+          return referenceUrls.some(
+            (url) => getStoragePath(url, bucket) === path
+          );
+        });
+
+        if (fileIsUsed) {
+          console.info("다른 상품에서 사용 중인 파일 보존:", bucket, path);
+          return null;
+        }
+
+        const nextProductId = remaining[remaining.length - 1].id;
+
+        if (!nextProductId || nextProductId === lastProductId) {
+          return `${bucket}: 상품 참조 검사 진행 실패`;
+        }
+
+        lastProductId = nextProductId;
+      }
+    } catch (checkError) {
+      console.error("파일 참조 검사 오류:", checkError);
+      return `${bucket}: 파일 참조 검사 중 오류 발생`;
     }
-
-    
-const fileIsUsed = (remaining ?? []).some((item) => {
-  const url =
-    column === "video_url"
-      ? ("video_url" in item ? item.video_url : null)
-      : ("image_url" in item ? item.image_url : null);
-
-  return getStoragePath(url, bucket) === path;
-});
-
-
-
-    if (fileIsUsed) return null;
 
     const { error: removeError } = await supabase.storage
       .from(bucket)
@@ -728,24 +1147,36 @@ const fileIsUsed = (remaining ?? []).some((item) => {
 
   const cleanupErrors: string[] = [];
 
-  const videoCleanupError = await cleanupFile(
-    "product-videos",
-    videoPath,
-    "video_url"
-  );
+  const cleanupTargets = [
+    { bucket: "product-videos", path: videoPath },
+    { bucket: "product-images", path: imagePath },
+    { bucket: "product-images", path: thumbnailPath },
+  ];
 
-  if (videoCleanupError) {
-    cleanupErrors.push(videoCleanupError);
-  }
+  const processedFiles = new Set<string>();
 
-  const imageCleanupError = await cleanupFile(
-    "product-images",
-    imagePath,
-    "image_url"
-  );
+  for (const target of cleanupTargets) {
+    if (!target.path) continue;
 
-  if (imageCleanupError) {
-    cleanupErrors.push(imageCleanupError);
+    const fileKey = `${target.bucket}/${target.path}`;
+
+    if (processedFiles.has(fileKey)) continue;
+
+    processedFiles.add(fileKey);
+
+    try {
+      const cleanupError = await cleanupFile(
+        target.bucket,
+        target.path
+      );
+
+      if (cleanupError) {
+        cleanupErrors.push(cleanupError);
+      }
+    } catch (cleanupError) {
+      console.error("파일 정리 오류:", cleanupError);
+      cleanupErrors.push(fileKey);
+    }
   }
 
   await loadProducts();
@@ -762,10 +1193,25 @@ const fileIsUsed = (remaining ?? []).some((item) => {
 };
 
 
-const handleTogglePublished = async (
+const handleTogglePublishedInternal = async (
   productId: string,
-  currentStatus: boolean
+  currentStatus: boolean,
+  expectedVersion: number
 ) => {
+  if (updateProductLock.current || addProductLock.current) {
+    alert("상품 등록 또는 수정 작업이 끝난 후 공개 상태를 변경해주세요.");
+    return;
+  }
+
+  if (
+    !Number.isSafeInteger(expectedVersion) ||
+    expectedVersion < 1
+  ) {
+    alert("상품 버전 정보가 올바르지 않습니다.");
+    await loadProducts();
+    return;
+  }
+
   const newStatus = !currentStatus;
 
   const { data, error } = await supabase
@@ -775,6 +1221,7 @@ const handleTogglePublished = async (
     })
     .eq("id", productId)
     .eq("is_published", currentStatus)
+    .eq("row_version", expectedVersion)
     .select("id");
 
   if (error) {
@@ -784,7 +1231,7 @@ const handleTogglePublished = async (
 
   if (!data || data.length === 0) {
     await loadProducts();
-    alert("공개 상태가 변경되지 않았습니다. 이미 변경되었거나 관리자 권한을 확인해야 합니다.");
+    alert("상품 정보가 변경되었거나 삭제되었거나 수정 권한이 없습니다. 최신 상품 정보를 확인해주세요.");
     return;
   }
 
@@ -804,6 +1251,19 @@ const handleTogglePublished = async (
       : "상품이 비공개로 변경되었습니다!"
   );
 };
+
+const handleAddProduct =
+  withProductOperationLock(handleAddProductInternal);
+
+const handleUpdateProduct =
+  withProductOperationLock(handleUpdateProductInternal);
+
+const handleDeleteProduct =
+  withProductOperationLock(handleDeleteProductInternal);
+
+const handleTogglePublished =
+  withProductOperationLock(handleTogglePublishedInternal);
+
 
 
 
@@ -1361,16 +1821,18 @@ onChange={(e) => {
 <button
   type="button"
   onClick={handleAddProduct}
+  disabled={isProductOperationBusy || isAddingProduct}
   style={{
     padding: 14,
     background: "#ffcf33",
     border: "none",
     borderRadius: 10,
     fontWeight: "bold",
-    cursor: "pointer",
+    cursor: (isProductOperationBusy || isAddingProduct) ? "not-allowed" : "pointer",
+    opacity: (isProductOperationBusy || isAddingProduct) ? 0.6 : 1,
   }}
 >
-  상품 등록하기
+  {isAddingProduct ? "상품 등록 중..." : "상품 등록하기"}
 </button>
 
       </div>
@@ -1417,10 +1879,12 @@ onChange={(e) => {
 
 <button
   type="button"
+  disabled={isProductOperationBusy}
   onClick={() =>
     handleTogglePublished(
       product.id,
-      product.is_published
+      product.is_published,
+      product.row_version
     )
   }
   style={{
@@ -1448,8 +1912,20 @@ onChange={(e) => {
 <button
   type="button"
   
-onClick={() => {
-  setEditingProductId(product.id);
+disabled={isProductOperationBusy}
+  onClick={() => {
+  if (productOperationLock.current || updateProductLock.current) return;
+
+if (
+  !Number.isSafeInteger(product.row_version) ||
+  product.row_version < 1
+) {
+  alert("상품 버전 정보가 올바르지 않습니다. 목록을 새로고침해주세요.");
+  return;
+}
+
+setEditingProductVersion(product.row_version);
+setEditingProductId(product.id);
   setEditTitle(product.title ?? "");
   setEditCategory(product.category ?? "건강");
   setEditDescription(product.description ?? "");
@@ -1474,7 +1950,8 @@ setEditImageFile(null);
 
 <button
   type="button"
-  onClick={() => handleDeleteProduct(product.id)}
+  disabled={isProductOperationBusy}
+  onClick={() => handleDeleteProduct(product.id, product.row_version)}
   style={{
     backgroundColor: "#dc2626",
     color: "white",
@@ -1580,15 +2057,15 @@ setEditImageFile(null);
 <button
   type="button"
   onClick={handleUpdateProduct}
-  disabled={isUpdatingProduct}
+  disabled={isProductOperationBusy || isUpdatingProduct}
   style={{
     padding: 12,
-    background: isUpdatingProduct ? "#9ca3af" : "#ffcf33",
+    background: (isProductOperationBusy || isUpdatingProduct) ? "#9ca3af" : "#ffcf33",
     border: "none",
     borderRadius: 8,
     fontWeight: "bold",
-    cursor: isUpdatingProduct ? "not-allowed" : "pointer",
-    opacity: isUpdatingProduct ? 0.7 : 1,
+    cursor: (isProductOperationBusy || isUpdatingProduct) ? "not-allowed" : "pointer",
+    opacity: (isProductOperationBusy || isUpdatingProduct) ? 0.7 : 1,
   }}
 >
   {isUpdatingProduct
@@ -1599,15 +2076,20 @@ setEditImageFile(null);
 
 <button
   type="button"
-  onClick={() => setEditingProductId(null)}
-  disabled={isUpdatingProduct}
+  onClick={() => {
+    setEditingProductId(null);
+    setEditingProductVersion(null);
+    setEditVideoFile(null);
+    setEditImageFile(null);
+  }}
+  disabled={isProductOperationBusy || isUpdatingProduct}
   style={{
     padding: 12,
     background: "#eee",
     border: "none",
     borderRadius: 8,
-    cursor: isUpdatingProduct ? "not-allowed" : "pointer",
-    opacity: isUpdatingProduct ? 0.5 : 1,
+    cursor: (isProductOperationBusy || isUpdatingProduct) ? "not-allowed" : "pointer",
+    opacity: (isProductOperationBusy || isUpdatingProduct) ? 0.5 : 1,
   }}
 >
   취소
