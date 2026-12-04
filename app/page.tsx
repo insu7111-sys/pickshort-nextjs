@@ -741,8 +741,7 @@ const categoryMatch =
                     
 
                     {/* 왼쪽 중간 쇼핑 상품 이미지 */}
-                    {p.imageUrl &&
-                      hasAffiliate(p.affiliateUrl) && (
+                    {hasAffiliate(p.affiliateUrl) && (
                         <a
                           href={p.affiliateUrl}
                           target="_blank"
@@ -768,17 +767,37 @@ const categoryMatch =
                               "0 4px 14px rgba(0,0,0,0.35)",
                           }}
                         >
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={p.imageUrl}
-                            alt={p.name}
-                            style={{
-                              width: "70px",
-                              height: "70px",
-                              objectFit: "contain",
-                              borderRadius: "6px",
-                            }}
-                          />
+                          {p.imageUrl?.trim() ? (
+                            <>
+                              {/* eslint-disable-next-line @next/next/no-img-element */}
+                              <img
+                                src={p.imageUrl}
+                                alt={p.name}
+                                style={{
+                                  width: "70px",
+                                  height: "70px",
+                                  objectFit: "contain",
+                                  borderRadius: "6px",
+                                }}
+                              />
+                            </>
+                          ) : (
+                            <div
+                              aria-hidden="true"
+                              style={{
+                                width: "70px",
+                                height: "70px",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                background: "#fff8dc",
+                                borderRadius: "8px",
+                                fontSize: "36px",
+                              }}
+                            >
+                              🛒
+                            </div>
+                          )}
                           <span
                             style={{
                               color: "#111",
