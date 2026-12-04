@@ -64,6 +64,17 @@ const getProduct = cache(async (
       priceLabel: item.price_label ?? "가격 확인",
       videoUrl: item.video_url ?? "",
       imageUrl: item.image_url ?? undefined,
+      videoThumbnailUrl: item.video_thumbnail_url ?? undefined,
+      videoDuration: item.video_duration ?? undefined,
+      videoWidth: item.video_width ?? undefined,
+      videoHeight: item.video_height ?? undefined,
+      videoUploadDate:
+        item.video_upload_date &&
+        Number.isFinite(Date.parse(item.video_upload_date))
+          ? new Date(item.video_upload_date)
+              .toISOString()
+              .replace(/\.\d{3}Z$/, "Z")
+          : undefined,
       affiliateUrl: item.affiliate_url ?? "",
       tags: Array.isArray(item.tags)
         ? item.tags
